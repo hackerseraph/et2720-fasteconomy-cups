@@ -189,7 +189,7 @@ def process_stream(stream, out_stream) -> None:
                 )
                 for r in band_rows:
                     out_stream.write(packbits(r))
-                cur_y = y + rows_in_band
+                cur_y = y
             y += rows_in_band
 
         out_stream.write(b"\x0d\x0c")
