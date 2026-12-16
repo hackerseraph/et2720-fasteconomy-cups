@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""CUPS raster filter for Epson ET-2720 180x180 FastEconomy Monochrome (ESC/P2 + REMOTE1)."""
+
+import datetime
+import struct
+import sys
+
+PAGE_HEADER_SIZE = 1796
+BAND_HEIGHT = 180
+
+
+def packbits(data: bytes) -> bytes:
+    """TIFF PackBits RLE compression used by Epson ESC i."""
+    out = bytearray()
+    n = len(data)
+    i = 0
+    while i < n:
+        # Check for run of >= 2 identical bytes
+        run = 1
+        while i + run < n and run < 128 and data[i + run] == data[i]:
+            run += 1
+        if run >= 2:
+            out.append((257 - run) & 0xFF)
+            out.append(data[i])
+            i += run
+        else:
+            lit_start = i
+            lit_len = 0
+            while i < n and lit_len < 128:
+                if i + 1 < n and data[i] == data[i + 1]:
+                    # Stop literal run if a 3-byte repeat (or 2-byte at end) starts
+                    if (i + 2 < n and data[i] == data[i + 2]) or lit_len == 0:
+                        break
+                lit_len += 1
+                i += 1
+            if lit_len == 0:
+                lit_len = 1
+                i += 1
+            out.append(lit_len - 1)
+            out.extend(data[lit_start : lit_start + lit_len])
+    return bytes(out)
+
+
+def job_header() -> bytes:
+    now = datetime.datetime.now()
+    ti = struct.pack(
+        ">HBBBBB",
+        now.year,
+        now.month,
+        now.day,
+        now.hour,
+        now.minute,
+        now.second,
+    )
+    buf = bytearray()
+    # Exit 1284.4 packet mode & initialize
+    buf += b"\x00\x00\x00\x1b\x01@EJL 1284.4\n@EJL     \n"
+    buf += b"\x1b@\x1b@"
+    # Enter REMOTE1
+    buf += b"\x1b(R\x08\x00\x00REMOTE1"
+    buf += b"TI\x08\x00\x00" + ti
+    buf += b"PM\x02\x00\x00\x00"
+    buf += b"DP\x02\x00\x00\x00"
+    buf += b"SN\x01\x00\x00"
+    buf += b"MI\x04\x00\x00\x01\x00\x01"
+    buf += b"US\x03\x00\x00\x00\x01"
+    buf += b"US\x03\x00\x00\x01\x00"
+    buf += b"US\x03\x00\x00\x02\x00"
+    buf += b"US\x03\x00\x00\x04\x00"
+    buf += b"US\x03\x00\x00\x08\x00"
+    buf += b"US\x03\x00\x00\x07\x00"
+    buf += b"FP\x03\x00\x00\x00\x00"
+    buf += b"DR\x04\x00\x00\x42\x00\x00"
+    buf += b"PP\x03\x00\x00\x01\x00"
+    buf += b"\x1b\x00\x00\x00"
+    return bytes(buf)
+
+
+def page_setup(width_px: int, height_px: int) -> bytes:
+    buf = bytearray()
+    # Page area & graphics mode
+    buf += b"\x1b(A\x09\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    buf += b"\x1b(G\x01\x00\x01"
+    # Set unit: page=1/180 (8/1440), v=1/180 (8/1440), h=1/360 (4/1440), base=1440
+    buf += b"\x1b(U\x05\x00\x08\x08\x04\xa0\x05"
+    # Bidirectional ON (0x00)
+    buf += b"\x1bU\x00"
+    # MicroWeave OFF (0x00)
+    buf += b"\x1b(i\x01\x00\x00"
+    # Page length, margins, paper size (in 1/180" units)
+    buf += b"\x1b(C\x04\x00" + struct.pack("<I", height_px)
+    buf += b"\x1b(c\x08\x00" + struct.pack("<ii", 0, height_px)
+    buf += b"\x1b(S\x08\x00" + struct.pack("<II", width_px, height_px)
+    # Monochrome mode
+    buf += b"\x1b(K\x02\x00\x00\x01"
+    buf += b"\x1b(K\x02\x00\x02\x01"
+    # Raster resolution: 14400 base, v=80 (180dpi), h=40 (360dpi)
+    buf += b"\x1b(D\x04\x00\x40\x38\x50\x28"
+    # Print method & dot size for 180x180 FastEconomy
+    buf += b"\x1b(m\x01\x00\x11"
+    buf += b"\x1b(e\x02\x00\x00\x11"
+    return bytes(buf)
+
+
+def job_footer() -> bytes:
+    return (
+        b"\x1b@\x1b(R\x08\x00\x00REMOTE1LD\x00\x00\x1b\x00\x00\x00"
+        b"\x1b@\x1b(R\x08\x00\x00REMOTE1LD\x00\x00JE\x01\x00\x00\x1b\x00\x00\x00"
+    )
+
+
+def gray8_to_2bpp(row: bytes, width_px: int, invert: bool) -> bytes:
+    """Convert 8-bit grayscale row to 2bpp packed MSB-first (4 pixels/byte)."""
+    out_len = (width_px + 3) // 4
+    out = bytearray(out_len)
+    for x in range(width_px):
+        val = row[x]
+        dark = (255 - val) if invert else val
+        if dark > 192:
+            q = 3
+        elif dark > 128:
+            q = 2
+        elif dark > 40:
+            q = 1
+        else:
+            q = 0
+        if q:
+            out[x >> 2] |= q << (6 - 2 * (x & 3))
+    return bytes(out)
+
+
+def process_stream(stream, out_stream) -> None:
+    magic = stream.read(4)
+    if magic not in (b"3SaR", b"2SaR"):
+        sys.stderr.write(f"ERROR: Unsupported CUPS raster magic: {magic!r}\n")
+        sys.exit(1)
+
+    out_stream.write(job_header())
+    first_page = True
+
+    while True:
+        hdr = stream.read(PAGE_HEADER_SIZE)
+        if not hdr or len(hdr) < PAGE_HEADER_SIZE:
+            break
+        width, height, _, bpp_color, bpp, bpl, _, cspace = struct.unpack_from(
+            "<IIIIIIII", hdr, 372
+        )
+        # CUPS_CSPACE_W = 0 (255=white, 0=black); CUPS_CSPACE_K = 3 (0=white, 255=black)
+        invert = cspace == 0
+
+        if not first_page:
+            out_stream.write(b"\x1b@")
+        first_page = False
+        out_stream.write(page_setup(width, height))
+
+        width_bytes = (width + 3) // 4
+        y = 0
+        while y < height:
+            rows_in_band = min(BAND_HEIGHT, height - y)
+            band_rows = []
+            non_empty = False
+            for _ in range(rows_in_band):
+                raw_row = stream.read(bpl)
+                if len(raw_row) < bpl:
+                    raw_row = raw_row + b"\xff" * (bpl - len(raw_row))
+                if bpp == 8:
+                    packed = gray8_to_2bpp(raw_row, width, invert)
+                else:
+                    # Fallback 1bpp -> 2bpp
+                    packed = bytearray(width_bytes)
+                    for x in range(width):
+                        bit = (raw_row[x >> 3] >> (7 - (x & 7))) & 1
+                        if bit:
+                            packed[x >> 2] |= 3 << (6 - 2 * (x & 3))
+                    packed = bytes(packed)
+                if any(packed):
+                    non_empty = True
+                band_rows.append(packed)
+
+            if non_empty:
+                # Trim leading/trailing all-zero columns to speed up print head travel
+                out_stream.write(b"\x1b(v\x04\x00" + struct.pack("<I", y))
+                out_stream.write(b"\x1b($\x04\x00" + struct.pack("<I", 0))
+                out_stream.write(
+                    b"\x1bi\x00\x01\x02" + struct.pack("<HH", width_bytes, rows_in_band)
+                )
+                for r in band_rows:
+                    out_stream.write(packbits(r))
+            y += rows_in_band
+
+        out_stream.write(b"\x0d\x0c")
+
+    out_stream.write(job_footer())
+    out_stream.flush()
+
+
+def main() -> int:
+    if len(sys.argv) >= 7 and sys.argv[6]:
+        with open(sys.argv[6], "rb") as f:
+            process_stream(f, sys.stdout.buffer)
+    else:
+        process_stream(sys.stdin.buffer, sys.stdout.buffer)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
