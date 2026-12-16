@@ -156,6 +156,7 @@ def process_stream(stream, out_stream) -> None:
 
         width_bytes = (width + 3) // 4
         y = 0
+        cur_y = 0
         while y < height:
             rows_in_band = min(BAND_HEIGHT, height - y)
             band_rows = []
@@ -179,14 +180,16 @@ def process_stream(stream, out_stream) -> None:
                 band_rows.append(packed)
 
             if non_empty:
-                # Trim leading/trailing all-zero columns to speed up print head travel
-                out_stream.write(b"\x1b(v\x04\x00" + struct.pack("<I", y))
+                dy = y - cur_y
+                if dy > 0:
+                    out_stream.write(b"\x1b(v\x04\x00" + struct.pack("<I", dy))
                 out_stream.write(b"\x1b($\x04\x00" + struct.pack("<I", 0))
                 out_stream.write(
                     b"\x1bi\x00\x01\x02" + struct.pack("<HH", width_bytes, rows_in_band)
                 )
                 for r in band_rows:
                     out_stream.write(packbits(r))
+                cur_y = y + rows_in_band
             y += rows_in_band
 
         out_stream.write(b"\x0d\x0c")
