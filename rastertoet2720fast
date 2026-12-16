@@ -87,10 +87,11 @@ def page_setup(width_px: int, height_px: int) -> bytes:
     buf += b"\x1bU\x00"
     # MicroWeave OFF (0x00)
     buf += b"\x1b(i\x01\x00\x00"
-    # Page length, margins, paper size (in 1/180" units)
+    # Page length, margins, paper size (in 1/180" units; width_px is 360dpi horizontal)
+    width_180 = width_px // 2
     buf += b"\x1b(C\x04\x00" + struct.pack("<I", height_px)
     buf += b"\x1b(c\x08\x00" + struct.pack("<ii", 0, height_px)
-    buf += b"\x1b(S\x08\x00" + struct.pack("<II", width_px, height_px)
+    buf += b"\x1b(S\x08\x00" + struct.pack("<II", width_180, height_px)
     # Monochrome mode
     buf += b"\x1b(K\x02\x00\x00\x01"
     buf += b"\x1b(K\x02\x00\x02\x01"

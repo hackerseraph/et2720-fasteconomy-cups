@@ -51,5 +51,5 @@
 *OpenUI *Resolution/Resolution: PickOne
 *OrderDependency: 20 AnySetup *Resolution
 *DefaultResolution: 180x180dpi
-*Resolution 180x180dpi/180 x 180 DPI FastEconomy: "<</HWResolution[180 180]/cupsBitsPerColor 8/cupsColorSpace 0>>setpagedevice"
+*Resolution 180x180dpi/180 x 180 DPI FastEconomy: "<</HWResolution[360 180]/cupsBitsPerColor 8/cupsColorSpace 0>>setpagedevice"
 *CloseUI: *Resolution
